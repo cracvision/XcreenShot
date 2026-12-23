@@ -1195,7 +1195,8 @@ fn part(
                 g = shape(reader, video)?;
             }
             if let Some(s) = sample.filter(|_| !video_done) {
-                if time >= b {
+                // One that starts a hair before the end is the first of what is left out.
+                if time >= b - SLACK {
                     video_done = true;
                 } else {
                     let picture = fit(nv12(&s, g, size)?);
@@ -1619,6 +1620,21 @@ mod tests {
         assert_eq!(crate::audio_info(&dst).unwrap(), None);
         let info = crate::info(&dst).unwrap();
         assert!((info.duration - 3.0).abs() < 0.15, "duration {}", info.duration);
+    }
+
+    /// VID-059: a picture that starts a hair before the part's end belongs to what is
+    /// cut out; it is not left as a picture of almost no time.
+    #[test]
+    fn a_part_ends_before_the_next_picture() {
+        let src = dir().join("hair-src.mp4");
+        let dst = dir().join("hair.mp4");
+        make(&src, &[(0.0, GREEN), (1.5, BLUE)], 3.0, false);
+        let keep = [Span::new(0.0, 1.5001), Span::new(2.0, 3.0)];
+        export(&src, &dst, &keep, true, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        let (_, _, pictures, last) = crate::probe(&dst).unwrap();
+        assert_eq!(pictures, 2, "the last at {last} s");
+        assert!(near(color_at(&dst, 1.0), GREEN));
+        assert!(near(color_at(&dst, 1.8), BLUE));
     }
 
     /// Screen recordings only have a frame when something changes: a part with no frame
