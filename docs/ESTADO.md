@@ -34,7 +34,7 @@ Este archivo es el traspaso entre sesiones de Claude Code. Cada sesión nueva lo
 
 ## Dónde estamos
 
-- **Versión publicada:** 0.2.9 (2026-11-17). En Windows están construidos M1 a M5 y casi todo M6 (salvo los destinos de Compartir en la nube y el Enlace, en borrador sin aprobar). macOS, sin probar.
+- **Versión publicada:** 0.2.10 (2026-12-23). En Windows están construidos M1 a M5 y casi todo M6 (salvo los destinos de Compartir en la nube y el Enlace, en borrador sin aprobar). macOS, sin probar.
 - **Lo siguiente: la prueba de punta a punta de Carlos** con la 0.2.4 y la guía única [`tests/manual/E2E-windows.md`](../tests/manual/E2E-windows.md) (tres sesiones). Sustituye a la caminata de M1 y a las tandas sueltas.
 - **M0** está terminado y verificado en Windows ([PR #1](https://github.com/cracvision/XcreenShot/pull/1), fusionado).
 - **M1, entregas 1 a 3:** rama `m1-capture` ([PR #2](https://github.com/cracvision/XcreenShot/pull/2), abierto, CI en verde).
@@ -63,7 +63,7 @@ macOS: el código compila en la CI, pero ese trabajo no bloquea los PR (`continu
 
 ## Cambios de la última sesión
 
-- **2026-12-23: videos de juegos con "overlay" (VID-025).** Carlos grabó su simulador FPV: se veía como otro video encima y los fps no iban como en el juego. Causas, medidas en sus videos: el codificador iba clavado en su tope de 5 Mbps (0,08 bits por píxel) y dejaba copias fantasma al girar la cámara; y graba a 30 fps (Calidad = Alta) un juego que va a más. No había fotogramas perdidos ni repetidos. Ahora el codificador trabaja con **calidad constante**, los bits siguen al movimiento: el minuto de referencia baja de 13,4 a 6,5 MB y la escena de prueba en movimiento sube de 30,7 a 37,5 dB. También en los cortes del editor. Prueba nueva `fast_motion_keeps_its_detail`; falta medirlo con un juego real (`tests/manual/VID-025.md`). Versión **0.2.10** compilada; pendiente del sí de Carlos para publicarla.
+- **2026-12-23: videos de juegos con "overlay" (VID-025).** Carlos grabó su simulador FPV: se veía como otro video encima y los fps no iban como en el juego. Causas, medidas en sus videos: el codificador iba clavado en su tope de 5 Mbps (0,08 bits por píxel) y dejaba copias fantasma al girar la cámara; y graba a 30 fps (Calidad = Alta) un juego que va a más. No había fotogramas perdidos ni repetidos. Ahora el codificador trabaja con **calidad constante**, los bits siguen al movimiento: el minuto de referencia baja de 13,4 a 6,5 MB y la escena de prueba en movimiento sube de 30,7 a 37,5 dB. También en los cortes del editor. Prueba nueva `fast_motion_keeps_its_detail`; falta medirlo con un juego real (`tests/manual/VID-025.md`). Versión **0.2.10** publicada (con el sí de Carlos), compilación `1fde18e`.
 
 - **2026-11-17: el selector de color se salía de la ventana (EDT-019).** Carlos lo vio en el panel de captura (Efectos > Borde > Color) y en otras pantallas: la parte de abajo, con Aceptar, quedaba fuera y no se podía pulsar. Causa: se colocaba suponiendo 540 px de alto, y con Mis colores y Recientes mide más. Ahora se mide su alto real: se abre bajo el botón si cabe, si no tan abajo como quepa; si la ventana es más baja que el selector, se desplaza y Aceptar y Cancelar quedan fijos abajo. Es un solo componente (`editor/ColorPicker.tsx`), así que vale para todas las pantallas. Probado en una página con las mismas reglas (cabe, sube, se desplaza). Versión **0.2.9** publicada (con el sí de Carlos), compilación `58a8aac`.
 
@@ -779,8 +779,8 @@ Sesión "Lee docs/ESTADO.md y continúa" (2026-10-24 y 25). El detalle está en 
 **Lo que sigue: la prueba de punta a punta de Carlos** con la 0.2.4 y [`tests/manual/E2E-windows.md`](../tests/manual/E2E-windows.md); Claude corrige lo que encuentre y marca en `PARITY.md` como `Win` lo que pase. Las pruebas de riesgo (instaladores, ratón y teclado) van antes a Windows Sandbox (`scripts/dev/sandbox.ps1`).
 
 1. Instalador anterior (2026-11-15), compilación `e3343c4`: la 0.2.0 más los destinos estándar de Compartir.
-1. **Compilada (2026-12-23): XcreenShot 0.2.10**, sin publicar: grabaciones de juegos sin copias fantasma (VID-025). Se publica con el sí de Carlos.
-1. **Versión publicada (2026-11-17): XcreenShot 0.2.9**, compilación `58a8aac`, en https://github.com/cracvision/xcreenshot-releases: el selector de color siempre cabe en su ventana (EDT-019). Es la que hay que instalar.
+1. **Versión publicada (2026-12-23): XcreenShot 0.2.10**, compilación `1fde18e`, en https://github.com/cracvision/xcreenshot-releases: grabaciones de juegos sin copias fantasma (VID-025). Es la que hay que instalar. Falta que Carlos grabe un juego real con ella (`tests/manual/VID-025.md`).
+1. Versión publicada anterior: 0.2.9 (`58a8aac`, el selector de color siempre cabe en su ventana, EDT-019).
 1. Versión publicada anterior: 0.2.8 (`aad43e5`, la marca Al capturar en la pestaña Efectos del editor, CAP-051).
 1. Versión publicada anterior: XcreenShot 0.2.7, compilación `14a98a5`, en https://github.com/cracvision/xcreenshot-releases: el Portapapeles de XcreenShot con **Insertar en** (TRY-018). Es la que hay que instalar.
 1. Versión publicada anterior: 0.2.6 (`8b3f3f5`, el Portapapeles de XcreenShot).
