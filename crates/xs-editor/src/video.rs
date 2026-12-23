@@ -191,6 +191,36 @@ fn write(
     })
 }
 
+/// Whether `dst` can be the same file: no cuts and the same kind of file. Then it is
+/// ready at once, and nothing is lost coding it again.
+fn as_it_is(core: &Core, o: &Open, dst: &Path) -> bool {
+    let kind = |p: &Path| p.extension().map(|e| e.to_ascii_lowercase());
+    kind(&o.path) == kind(dst)
+        && editor(core)
+            .store
+            .with(&o.id, |d| d.document.cuts.is_empty())
+            .unwrap_or(false)
+}
+
+/// The same video at `dst`, through a partial file; onto itself, nothing to do.
+fn copy(src: &Path, dst: &Path) -> Result<(), String> {
+    if let (Ok(a), Ok(b)) = (src.canonicalize(), dst.canonicalize()) {
+        if a == b {
+            return Ok(());
+        }
+    }
+    if let Some(dir) = dst.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let partial = xs_core::document::partial_path(dst);
+    std::fs::copy(src, &partial)
+        .and_then(|_| std::fs::rename(&partial, dst))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&partial);
+            e.to_string()
+        })
+}
+
 /// Times as "m.ss" for file names (no ":" in them on Windows).
 fn stamp(t: f64) -> String {
     let s = t.round() as u64;
@@ -259,7 +289,12 @@ pub fn save(core: &Arc<Core>, ctx: &Context, id: &str, target: Option<&Path>) ->
     let sound = o.facts.sound;
     match target {
         Some(dst) => {
-            write(core, id, "save", &o.path, dst, &o.kept, sound).map_err(|e| failed(lang, &o.name, e))?;
+            let written = if as_it_is(core, &o, dst) {
+                copy(&o.path, dst)
+            } else {
+                write(core, id, "save", &o.path, dst, &o.kept, sound)
+            };
+            written.map_err(|e| failed(lang, &o.name, e))?;
             Ok(json!({ "status": "saved", "path": dst, "linked": false }))
         }
         None => {
@@ -370,8 +405,12 @@ pub fn export(core: &Arc<Core>, ctx: &Context, p: &Value) -> CommandResult {
                 &[("param", "path"), ("reason", "an .mp4 file")],
             ))
         })?;
-    write(core, &o.id, "export", &o.path, &dst, &o.kept, o.facts.sound)
-        .map_err(|e| failed(lang, &o.name, e))?;
+    let written = if o.facts.codec == "H.264" && as_it_is(core, &o, &dst) {
+        copy(&o.path, &dst)
+    } else {
+        write(core, &o.id, "export", &o.path, &dst, &o.kept, o.facts.sound)
+    };
+    written.map_err(|e| failed(lang, &o.name, e))?;
     xs_library::library(core).scan();
     Ok(json!({ "path": dst, "duration": timeline::length(&o.kept), "codec": "H.264" }))
 }

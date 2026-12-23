@@ -233,6 +233,12 @@ fn geometry(t: &IMFMediaType) -> Result<Geometry, String> {
     }
 }
 
+/// The geometry of the pictures `reader` gives now.
+fn shape(reader: &IMFSourceReader, video: u32) -> Result<Geometry, String> {
+    // SAFETY: a plain query.
+    geometry(&unsafe { reader.GetCurrentMediaType(video) }.map_err(|e| err("video type", e))?)
+}
+
 /// Reads a sample's picture as rows: calls `row(index, bytes)` for `rows` rows of
 /// `width` bytes, the buffer being `height` rows tall (for the planes below).
 fn read_rows(
@@ -549,8 +555,8 @@ fn out(path: &Path, size: (u32, u32), fps: u32, sound: Option<Sound>, hardware: 
         let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware as u32);
         let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)
             .map_err(|e| err("video file", e))?;
-        // More than a recording gets in High, so a video edited again and again keeps its
-        // look.
+        // For an encoder without constant quality (below): more than a recording gets in
+        // High.
         let bitrate =
             ((size.0 as f64 * size.1 as f64 * fps as f64 * 0.3) as u32).clamp(1_000_000, 120_000_000);
         let t = media_type(&MFVideoFormat_H264, size, fps, Some(bitrate))?;
@@ -563,7 +569,7 @@ fn out(path: &Path, size: (u32, u32), fps: u32, sound: Option<Sound>, hardware: 
             }
         };
         let input = media_type(&MFVideoFormat_NV12, size, fps, None)?;
-        set_picture_input(&sink, video, &input, 88).map_err(|e| err("video input type", e))?;
+        set_picture_input(&sink, video, &input, 75).map_err(|e| err("video input type", e))?;
         let mut audio = Vec::new();
         let merge = match sound {
             Some(s) => {
@@ -1126,7 +1132,7 @@ fn part(
 ) -> Result<(), String> {
     let Input {
         reader,
-        g,
+        mut g,
         video,
         ref audio,
         size,
@@ -1182,6 +1188,12 @@ fn part(
         }
         let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
         if stream == video {
+            if sample.is_some() && !video_done {
+                // The decoder says its buffers' real height only with a picture: taller
+                // than the video when that is not a multiple of 16, and the colors start
+                // below all of it.
+                g = shape(reader, video)?;
+            }
             if let Some(s) = sample.filter(|_| !video_done) {
                 if time >= b {
                     video_done = true;
@@ -1362,6 +1374,92 @@ mod tests {
         make_tracks(path, &frames, 3.0, &[(0.0, 1.0), (2.0, 3.0)]);
         let names = ["Microphone".to_string(), "System audio".to_string()];
         crate::mp4::name_sound_tracks(path, &names).unwrap();
+    }
+
+    /// VID-059, VID-067: a cut and a combination keep the colors on their picture when
+    /// the height is not a multiple of 16: the decoder's buffers are taller then, with
+    /// the colors lower, and it only says so with the first picture.
+    #[test]
+    fn colors_stay_in_place_at_any_height() {
+        start();
+        for (w, h) in [(320u32, 248u32), (1920, 1080), (1920, 1112), (1206, 680)] {
+            let src = dir().join(format!("height-{h}.mp4"));
+            let cut = dir().join(format!("height-{h}-cut.mp4"));
+            let both = dir().join(format!("height-{h}-both.mp4"));
+            // Red over blue, one second.
+            let hd = crate::win::is_hd((w, h));
+            let of = |c: [f64; 3]| {
+                let mut one = solid(c);
+                if hd {
+                    rematrix(&mut one, (W, H), false);
+                }
+                let uv = (W * H) as usize;
+                (one[0], one[uv], one[uv + 1])
+            };
+            let (top, low) = (of(RED), of(BLUE));
+            let mut picture = Vec::new();
+            for y in 0..h {
+                picture.resize(picture.len() + w as usize, if y < h / 2 { top.0 } else { low.0 });
+            }
+            for y in 0..h / 2 {
+                let c = if y < h / 4 { top } else { low };
+                for _ in 0..w / 2 {
+                    picture.extend_from_slice(&[c.1, c.2]);
+                }
+            }
+            let _ = std::fs::remove_file(&src);
+            let o = out(&src, (w, h), 10, None, false).unwrap();
+            for i in 0..10 {
+                o.write(o.video, &picture, i as f64 / 10.0, 0.1).unwrap();
+            }
+            o.finish().unwrap();
+            let cancel = AtomicBool::new(false);
+            // Two parts: the second one starts with the reader already under way.
+            let keep = [Span::new(0.0, 0.3), Span::new(0.6, 1.0)];
+            export(&src, &cut, &keep, false, &mut |_| {}, &cancel).unwrap();
+            let piece = || Piece {
+                path: src.clone(),
+                keep: keep.to_vec(),
+            };
+            combine(&[piece(), piece()], &both, false, &mut |_| {}, &cancel).unwrap();
+            let rows = |path: &Path, at: f64| -> Vec<[u8; 3]> {
+                let (fw, fh, px) = frame_at(path, at).unwrap();
+                assert_eq!((fw, fh), (w, h));
+                [2, h / 2 - 6, h / 2 + 6, h - 3]
+                    .iter()
+                    .map(|y| ((y * w + w / 2) * 4) as usize)
+                    .map(|i| [px[i + 2], px[i + 1], px[i]])
+                    .collect()
+            };
+            let want = rows(&src, 0.1);
+            assert!(want[0][0] > 150 && want[1][0] > 150, "red above: {want:?}");
+            assert!(want[2][2] > 150 && want[3][2] > 150, "blue below: {want:?}");
+            for (path, at) in [(&cut, 0.1), (&cut, 0.5), (&both, 0.1), (&both, 1.2)] {
+                for (got, want) in rows(path, at).iter().zip(&want) {
+                    let want = want.map(|v| v as f64);
+                    assert!(
+                        near(*got, want),
+                        "{} at {at} s: {got:?}, not {want:?}",
+                        path.display()
+                    );
+                }
+            }
+            for p in [&src, &cut, &both] {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    /// Cuts a real video, to look at the result: `XS_CUT=<from>;<to>` with
+    /// `cargo test -p xs-video --release -- --ignored cut_a_real_video`: its seconds 60 to 64.
+    #[test]
+    #[ignore]
+    fn cut_a_real_video() {
+        let Ok(what) = std::env::var("XS_CUT") else { return };
+        let (from, to) = what.split_once(';').unwrap();
+        let keep = [Span::new(60.0, 64.0)];
+        let cancel = AtomicBool::new(false);
+        export(Path::new(from), Path::new(to), &keep, true, &mut |_| {}, &cancel).unwrap();
     }
 
     /// VID-042: a cut keeps the tracks apart, with their names; a silent copy has none.

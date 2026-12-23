@@ -5377,6 +5377,20 @@ fn a_video_in_the_editor() {
     .unwrap_err();
     assert!(err.message.contains("Save frame"), "{}", err.message);
 
+    // VID-066: without cuts, Save as and Export give the same file, not coded again;
+    // onto its own file nothing changes.
+    let original = std::fs::read(&path).unwrap();
+    let (same, sent) = (
+        e.outside.path().join("same.mp4"),
+        e.outside.path().join("sent.mp4"),
+    );
+    cli(&e.core, "document.save", json!({"documentId": id, "path": same}));
+    cli(&e.core, "video.export", json!({"documentId": id, "path": sent}));
+    cli(&e.core, "document.save", json!({"documentId": id, "path": path}));
+    for p in [&same, &sent, &path] {
+        assert!(std::fs::read(p).unwrap() == original, "{}", p.display());
+    }
+
     // VID-059: the green second goes; cutting what is left fails; undo and redo.
     let t = cli(
         &e.core,
