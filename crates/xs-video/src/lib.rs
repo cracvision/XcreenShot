@@ -298,18 +298,43 @@ impl Quality {
         }
     }
 
-    /// Bits per second for `width` × `height`: proportional to the pixels and the
-    /// frames, so text stays readable in High and Very high (VID-025).
+    /// Bits per second for `width` × `height` with everything moving: what the disk is
+    /// reckoned with, and the encoder's rate when it cannot keep a constant quality.
     pub fn bitrate(self, width: u32, height: u32) -> u32 {
         let per_pixel = match self {
-            Quality::VeryLow | Quality::Low => 0.06,
-            Quality::Medium => 0.07,
-            Quality::High => 0.08,
-            Quality::VeryHigh => 0.07,
+            Quality::VeryLow | Quality::Low => 0.12,
+            Quality::Medium => 0.15,
+            Quality::High => 0.25,
+            Quality::VeryHigh => 0.20,
         };
         let bits = width as f64 * height as f64 * self.fps() as f64 * per_pixel;
-        bits.clamp(500_000.0, 60_000_000.0) as u32
+        bits.clamp(500_000.0, 100_000_000.0) as u32
     }
+
+    /// How the encoder keeps the picture (VID-025), so text stays readable and fast
+    /// motion leaves no echoes in High and Very high.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn rate(self, width: u32, height: u32) -> Rate {
+        let look = match self {
+            Quality::VeryLow | Quality::Low => 65,
+            Quality::Medium => 70,
+            Quality::High => 80,
+            Quality::VeryHigh => 85,
+        };
+        Rate {
+            bits: self.bitrate(width, height),
+            look,
+        }
+    }
+}
+
+/// How much the encoder may write: a constant quality (`look`, 0 to 100), or `bits` a
+/// second where the encoder has none.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct Rate {
+    pub bits: u32,
+    pub look: u32,
 }
 
 /// How big the video is (VID-028).
@@ -971,7 +996,7 @@ mod tests {
         assert_eq!(Quality::High.fps(), 30);
         assert_eq!(Quality::VeryHigh.fps(), 60);
         let hd = Quality::High.bitrate(1920, 1080);
-        assert!((4_000_000..6_000_000).contains(&hd), "{hd}");
+        assert!((14_000_000..17_000_000).contains(&hd), "{hd}");
         assert!(Quality::Low.bitrate(64, 64) >= 500_000);
     }
 

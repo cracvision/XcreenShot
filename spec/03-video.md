@@ -548,7 +548,7 @@ Este archivo especifica la grabación de video de XcreenShot: cómo se inicia y 
     | Muy alta | 60 | Movimiento rápido, juegos, video dentro de la pantalla |
 
   - El nivel por defecto es Alta (decisión de diseño; Snagit usa Media en Windows).
-  - Cada nivel fija también la tasa de bits, proporcional al tamaño del video y a los fps, para que el texto de la pantalla se lea sin artefactos en Alta y Muy alta.
+  - Cada nivel fija también la calidad de la imagen, para que el texto de la pantalla se lea sin artefactos en Alta y Muy alta. La tasa de bits sigue al movimiento (provisional, 2026-12-23): poco en una pantalla quieta, lo que haga falta en un juego.
   - **Frecuencia variable:** solo se guarda un fotograma nuevo cuando la pantalla cambia, hasta el máximo del nivel. Una pantalla quieta ocupa muy poco. Al reproducir, el video se ve con su ritmo real en cualquier reproductor.
   - Si el equipo no puede mantener los fps (por ejemplo, 60 fps en 4K sin codificación por hardware), graba los que pueda sin perder la sincronía y el resumen lo advierte antes de empezar.
   - La cámara y los efectos de cursor se graban a los mismos fps que la pantalla.
@@ -557,6 +557,7 @@ Este archivo especifica la grabación de video de XcreenShot: cómo se inicia y 
   - [ ] En Media, ningún tramo del video supera 15 fps.
   - [ ] 1 min de pantalla quieta con el reloj del sistema visible ocupa menos de 2 MB en Alta a 1080p.
   - [ ] Un texto de 11 pt grabado en Alta se lee en un fotograma pausado sin bloques visibles.
+  - [ ] En Alta y Muy alta, un juego en movimiento rápido no deja copias fantasma de lo que había antes (ni de los textos fijos) en un fotograma pausado.
 - **Mejora sobre Snagit:** los mismos niveles con los mismos nombres en Windows y macOS.
 - **Fuentes:** research/03-video.md §D (Video Quality (Win), Frame Rate (Mac), Variable frame rate, Recording engines); research/05-plataformas-versiones.md §1A (2024.2.0), §1B (2024.1.0), §3 (Video: 60 fps)
 

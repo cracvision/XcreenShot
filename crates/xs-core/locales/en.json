@@ -1700,7 +1700,7 @@
     },
     "video_quality": {
       "label": "Video quality",
-      "description": "The most frames per second: Very low 5, Low 10, Medium 15, High 30, Very high 60. Only what changes on screen is recorded, so a still screen takes very little.",
+      "description": "The most frames per second: Very low 5, Low 10, Medium 15, High 30, Very high 60. For games and fast motion, Very high. Only what changes on screen is recorded: a still screen takes very little, and a game quite a lot more.",
       "options": {
         "very_low": "Very low",
         "low": "Low",

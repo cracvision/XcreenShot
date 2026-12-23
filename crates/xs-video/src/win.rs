@@ -26,7 +26,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 
 use crate::effects::{Effects, Live};
-use crate::{Area, Options, Shared, State, Summary};
+use crate::{Area, Options, Rate, Shared, State, Summary};
 
 /// 100-nanosecond units in a second (Media Foundation's clock).
 pub(crate) const HNS: f64 = 10_000_000.0;
@@ -192,7 +192,18 @@ pub fn warm_up(area: Area, software_only: bool) {
             };
             if !software_only && !ENCODER_WARM.swap(true, Ordering::Relaxed) {
                 let path = std::env::temp_dir().join(format!("xs-warm-{}.mp4", std::process::id()));
-                drop(writer(&gpu, &path, (1280, 720), 30, 2_000_000, true, None));
+                drop(writer(
+                    &gpu,
+                    &path,
+                    (1280, 720),
+                    30,
+                    Rate {
+                        bits: 2_000_000,
+                        look: 70,
+                    },
+                    true,
+                    None,
+                ));
                 let _ = std::fs::remove_file(&path);
             }
             *slot = Some(Kept(gpu, adapter_id(&adapter)));
@@ -658,14 +669,45 @@ struct Writer {
 /// What the H.264 encoder is told: no B-frames. With them, Windows' encoders delay
 /// every time by one frame, and with a variable frame rate one frame can be seconds
 /// (the MP4 gets no edit list to undo it).
-pub(crate) fn encoder_settings() -> Option<IMFAttributes> {
-    // SAFETY: a new attribute store with one value.
+///
+/// With `look` (0 to 100), the picture keeps that quality and the bits follow what
+/// moves (VID-025): a still screen takes almost nothing, a game what it needs. At a
+/// fixed rate, fast motion ran out of bits and left echoes of the frames before.
+pub(crate) fn encoder_settings(look: Option<u32>) -> Option<IMFAttributes> {
+    // SAFETY: a new attribute store with a few values.
     unsafe {
         let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 1).ok()?;
+        MFCreateAttributes(&mut attrs, 3).ok()?;
         let attrs: IMFAttributes = attrs?;
         attrs.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0).ok()?;
+        if let Some(q) = look {
+            attrs
+                .SetUINT32(
+                    &CODECAPI_AVEncCommonRateControlMode,
+                    eAVEncCommonRateControlMode_Quality.0 as u32,
+                )
+                .ok()?;
+            attrs.SetUINT32(&CODECAPI_AVEncCommonQuality, q.min(100)).ok()?;
+        }
         Some(attrs)
+    }
+}
+
+/// Tells the writer what it gets, asking for `look`; an encoder that refuses it works
+/// at the stream's bit rate.
+pub(crate) fn set_picture_input(
+    sink: &IMFSinkWriter,
+    stream: u32,
+    input: &IMFMediaType,
+    look: u32,
+) -> windows::core::Result<()> {
+    // SAFETY: Media Foundation calls with arguments that live through each call.
+    unsafe {
+        if let Err(e) = sink.SetInputMediaType(stream, input, encoder_settings(Some(look)).as_ref()) {
+            tracing::info!(error = %e, "video: no constant quality, a bit rate instead");
+            return sink.SetInputMediaType(stream, input, encoder_settings(None).as_ref());
+        }
+        Ok(())
     }
 }
 
@@ -706,11 +748,11 @@ fn writer(
     path: &std::path::Path,
     size: (u32, u32),
     fps: u32,
-    bitrate: u32,
+    rate: Rate,
     hardware: bool,
     audio_rate: Option<u32>,
 ) -> Result<Writer, String> {
-    writer_in(gpu, path, size, fps, bitrate, hardware, audio_rate, 1, false)
+    writer_in(gpu, path, size, fps, rate, hardware, audio_rate, 1, false)
 }
 
 /// A writer; `fragmented`, a fragmented MP4: what was written up to a second or two
@@ -722,7 +764,7 @@ fn writer_in(
     path: &std::path::Path,
     size: (u32, u32),
     fps: u32,
-    bitrate: u32,
+    rate: Rate,
     hardware: bool,
     audio_rate: Option<u32>,
     tracks: usize,
@@ -756,7 +798,7 @@ fn writer_in(
         }
         let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)
             .map_err(|e| err("video file", e))?;
-        let out = media_type(&MFVideoFormat_H264, size, fps, Some(bitrate))?;
+        let out = media_type(&MFVideoFormat_H264, size, fps, Some(rate.bits))?;
         let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32);
         let stream = match sink.AddStream(&out) {
             Ok(s) => s,
@@ -767,8 +809,7 @@ fn writer_in(
             }
         };
         let input = media_type(&MFVideoFormat_NV12, size, fps, None)?;
-        sink.SetInputMediaType(stream, &input, encoder_settings().as_ref())
-            .map_err(|e| err("video input type", e))?;
+        set_picture_input(&sink, stream, &input, rate.look).map_err(|e| err("video input type", e))?;
         // The sound: 16-bit stereo PCM in, AAC at 128 kbps out (VID-026); a second
         // track for the system's sound when kept apart (VID-042).
         let (mut audio, mut system) = (None, None);
@@ -1212,7 +1253,7 @@ pub(crate) fn record(
             },
         )?;
         let t_dup = t0.elapsed();
-        let bitrate = options.quality.bitrate(size.0, size.1);
+        let rate = options.quality.rate(size.0, size.1);
         // The system's sound, when asked; without it the video goes on silent.
         let loopback = if options.system_audio {
             match crate::audio::Loopback::open() {
@@ -1242,18 +1283,18 @@ pub(crate) fn record(
         let _ = std::fs::remove_file(target);
         let w = if options.software_only {
             writer_in(
-                &gpu, target, size, fps, bitrate, false, audio_rate, tracks, fragmented,
+                &gpu, target, size, fps, rate, false, audio_rate, tracks, fragmented,
             )?
         } else {
             match writer_in(
-                &gpu, target, size, fps, bitrate, true, audio_rate, tracks, fragmented,
+                &gpu, target, size, fps, rate, true, audio_rate, tracks, fragmented,
             ) {
                 Ok(w) => w,
                 Err(e) => {
                     tracing::info!(error = %e, "video: no hardware encoder, software instead");
                     let _ = std::fs::remove_file(target);
                     writer_in(
-                        &gpu, target, size, fps, bitrate, false, audio_rate, tracks, fragmented,
+                        &gpu, target, size, fps, rate, false, audio_rate, tracks, fragmented,
                     )?
                 }
             }
@@ -1760,8 +1801,8 @@ pub(crate) fn record(
                     Err(e) if w.hardware && frames == 0 => {
                         tracing::warn!(error = %e, "video: hardware encoder failed, software instead");
                         let _ = std::fs::remove_file(target);
-                        let bitrate = options.quality.bitrate(size.0, size.1);
-                        match writer_in(&gpu, target, size, fps, bitrate, false, audio_rate, tracks, true) {
+                        let rate = options.quality.rate(size.0, size.1);
+                        match writer_in(&gpu, target, size, fps, rate, false, audio_rate, tracks, true) {
                             Ok(sw) => w = sw,
                             Err(e) => {
                                 failure = Some(e);
@@ -1809,7 +1850,7 @@ pub(crate) fn record(
                         target,
                         size,
                         fps,
-                        options.quality.bitrate(size.0, size.1),
+                        options.quality.rate(size.0, size.1),
                         false,
                         audio_rate,
                         tracks,
@@ -2357,7 +2398,18 @@ mod tests {
         let Ok(gpu) = gpu(&adapter) else { return };
         let dir = tempfile_dir();
         let path = dir.join("tone.mp4");
-        let Ok(w) = writer(&gpu, &path, (320, 240), 30, 1_000_000, false, Some(48_000)) else {
+        let Ok(w) = writer(
+            &gpu,
+            &path,
+            (320, 240),
+            30,
+            Rate {
+                bits: 1_000_000,
+                look: 60,
+            },
+            false,
+            Some(48_000),
+        ) else {
             return;
         };
         let frame = texture(
@@ -2512,7 +2564,18 @@ mod tests {
         };
         let conv = converter(&gpu, (w, h), (0, 0), whole, (w, h), fps, 1.0).unwrap();
         let path = tempfile_dir().join("signals.mp4");
-        let Ok(writer) = writer(&gpu, &path, (w, h), fps, 1_000_000, false, Some(48_000)) else {
+        let Ok(writer) = writer(
+            &gpu,
+            &path,
+            (w, h),
+            fps,
+            Rate {
+                bits: 1_000_000,
+                look: 60,
+            },
+            false,
+            Some(48_000),
+        ) else {
             return;
         };
         let frame_of = |v: u8| {
@@ -2690,7 +2753,20 @@ mod tests {
         };
         let conv = converter(&gpu, (w, h), (0, 0), whole, (w, h), fps, 1.0).unwrap();
         let hardware = std::env::var("XS_CUT_SHORT_HW").is_ok_and(|v| v == "1");
-        let Ok(writer) = writer_in(&gpu, &path, (w, h), fps, 1_000_000, hardware, None, 1, true) else {
+        let Ok(writer) = writer_in(
+            &gpu,
+            &path,
+            (w, h),
+            fps,
+            Rate {
+                bits: 1_000_000,
+                look: 60,
+            },
+            hardware,
+            None,
+            1,
+            true,
+        ) else {
             return;
         };
         let mut demo = crate::demo::Demo::new(w, h);
@@ -2864,7 +2940,7 @@ mod tests {
                 &path,
                 (w, h),
                 fps,
-                quality.bitrate(w, h),
+                quality.rate(w, h),
                 hardware,
                 None,
                 1,
@@ -2935,6 +3011,137 @@ mod tests {
             measured += 1;
         }
         assert!(measured > 0, "no encoder at all");
+    }
+
+    /// A game (VID-025): a detailed picture that turns fast under still letters keeps
+    /// its detail in High, with each encoder there is. At the fixed rate of before it
+    /// smeared, with echoes of the letters.
+    #[test]
+    fn fast_motion_keeps_its_detail() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+        }
+        let Ok((adapter, _, _)) = find_output(Area {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        }) else {
+            return;
+        };
+        let Ok(gpu) = gpu(&adapter) else { return };
+        let (w, h, fps, count) = (1280u32, 720u32, 30u32, 45u32);
+        // A world of grain at several sizes, seen by a camera that turns, comes closer
+        // and moves; "letters" that stay.
+        let hash = |x: i32, y: i32| -> f32 {
+            let mut v = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
+            v = (v ^ (v >> 13)).wrapping_mul(1_274_126_177);
+            ((v ^ (v >> 16)) & 255) as f32
+        };
+        let grain = |x: i32, y: i32, cell: i32| -> f32 {
+            let (cx, cy) = (x.div_euclid(cell), y.div_euclid(cell));
+            let (fx, fy) = (
+                x.rem_euclid(cell) as f32 / cell as f32,
+                y.rem_euclid(cell) as f32 / cell as f32,
+            );
+            let top = hash(cx, cy) * (1.0 - fx) + hash(cx + 1, cy) * fx;
+            let low = hash(cx, cy + 1) * (1.0 - fx) + hash(cx + 1, cy + 1) * fx;
+            top * (1.0 - fy) + low * fy
+        };
+        let (ww, wh) = (2048usize, 2048usize);
+        let world: Vec<u8> = (0..ww * wh)
+            .map(|i| {
+                let (x, y) = ((i % ww) as i32, (i / ww) as i32);
+                (grain(x, y, 64) * 0.4 + grain(x, y, 12) * 0.3 + grain(x, y, 3) * 0.3) as u8
+            })
+            .collect();
+        let scene = |i: u32| -> Vec<u8> {
+            let t = i as f32;
+            let (sin, cos) = (t * 0.03).sin_cos();
+            let zoom = 1.0 - t * 0.006;
+            let see = |x: usize, y: usize| -> u8 {
+                let (dx, dy) = (
+                    (x as f32 - w as f32 / 2.0) * zoom,
+                    (y as f32 - h as f32 / 2.0) * zoom,
+                );
+                let at = |v: f32| (v as i32).rem_euclid(2048) as usize;
+                let (u, v) = (dx * cos - dy * sin + t * 14.0, dx * sin + dy * cos + t * 5.0);
+                world[at(v.floor()) * ww + at(u.floor())]
+            };
+            let mut px = vec![255u8; (w * h * 4) as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let letter = (40..60).contains(&y) && (600..700).contains(&x) && x / 3 % 3 == 0;
+                    let v = if letter { 255 } else { see(x, y) };
+                    px[(y * w as usize + x) * 4..][..3].fill(v);
+                }
+            }
+            px
+        };
+        let whole = RECT {
+            left: 0,
+            top: 0,
+            right: w as i32,
+            bottom: h as i32,
+        };
+        let conv = converter(&gpu, (w, h), (0, 0), whole, (w, h), fps, 1.0).unwrap();
+        for hardware in [true, false] {
+            let path = tempfile_dir().join(format!("motion-{hardware}-{}.mp4", std::process::id()));
+            let rate = Quality::High.rate(w, h);
+            let Ok(writer) = writer(&gpu, &path, (w, h), fps, rate, hardware, None) else {
+                println!("hardware {hardware}: no encoder");
+                continue;
+            };
+            for i in 0..count {
+                let px = scene(i);
+                // SAFETY: the pixels are w × h BGRA, rows of w × 4 bytes.
+                unsafe {
+                    gpu.context
+                        .UpdateSubresource(&conv.frame, 0, None, px.as_ptr() as _, w * 4, 0);
+                }
+                let frame = conv
+                    .nv12(&gpu, false, &Effects::default(), &Live::default())
+                    .unwrap();
+                writer
+                    .write(&gpu, &frame, i as f64 / fps as f64, 1.0 / fps as f64)
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+            drop(writer);
+            let bytes = std::fs::metadata(&path).unwrap().len();
+            let (mut n, mut worst) = (0u32, f64::MAX);
+            let span = crate::timeline::Span {
+                start: 0.0,
+                end: count as f64 / fps as f64,
+            };
+            crate::win_edit::frames(&path, &[span], fps as f64, &mut |_, fw, fh, got| {
+                assert_eq!((fw, fh), (w, h));
+                let want = scene(n);
+                let sum: f64 = got
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(want.as_chunks::<4>().0)
+                    .map(|(a, b)| (a[1] as f64 - b[1] as f64).powi(2))
+                    .sum();
+                let psnr = 10.0 * (255.0f64.powi(2) / (sum / (w * h) as f64).max(1e-9)).log10();
+                // The first pictures, while the encoder finds its rate, do not count.
+                if n >= 5 {
+                    worst = worst.min(psnr);
+                }
+                n += 1;
+                true
+            })
+            .unwrap();
+            let _ = std::fs::remove_file(&path);
+            println!(
+                "hardware {hardware}: worst frame {worst:.1} dB, {:.1} Mbps",
+                bytes as f64 * 8.0 / (count as f64 / fps as f64) / 1e6
+            );
+            assert!(n >= count - 1, "hardware {hardware}: {n} frames");
+            assert!(worst > 34.0, "hardware {hardware}: {worst:.1} dB");
+        }
     }
 
     /// The effects drawn on a grey picture in memory (no screen, no input): the

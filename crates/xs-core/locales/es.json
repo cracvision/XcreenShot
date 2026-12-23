@@ -1700,7 +1700,7 @@
     },
     "video_quality": {
       "label": "Calidad de video",
-      "description": "Fotogramas por segundo máximos: Muy baja 5, Baja 10, Media 15, Alta 30, Muy alta 60. Solo se graba lo que cambia en la pantalla, así que una pantalla quieta ocupa muy poco.",
+      "description": "Fotogramas por segundo máximos: Muy baja 5, Baja 10, Media 15, Alta 30, Muy alta 60. Para juegos y movimiento rápido, Muy alta. Solo se graba lo que cambia en la pantalla: una pantalla quieta ocupa muy poco, y un juego, bastante más.",
       "options": {
         "very_low": "Muy baja",
         "low": "Baja",

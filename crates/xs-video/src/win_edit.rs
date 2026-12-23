@@ -16,7 +16,7 @@ use windows::Win32::System::Variant::VT_I8;
 
 use crate::mix::Merge;
 use crate::timeline::Span;
-use crate::win::{encoder_settings, err, media_type, HNS};
+use crate::win::{err, media_type, set_picture_input, HNS};
 
 /// Half a millisecond: a frame "at" a time may be this much after it (rounding).
 const SLACK: i64 = 5_000;
@@ -549,10 +549,10 @@ fn out(path: &Path, size: (u32, u32), fps: u32, sound: Option<Sound>, hardware: 
         let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware as u32);
         let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)
             .map_err(|e| err("video file", e))?;
-        // More bits than a recording (0.08 per pixel and frame in High), so a video
-        // edited again and again keeps its look.
+        // More than a recording gets in High, so a video edited again and again keeps its
+        // look.
         let bitrate =
-            ((size.0 as f64 * size.1 as f64 * fps as f64 * 0.12) as u32).clamp(1_000_000, 80_000_000);
+            ((size.0 as f64 * size.1 as f64 * fps as f64 * 0.3) as u32).clamp(1_000_000, 120_000_000);
         let t = media_type(&MFVideoFormat_H264, size, fps, Some(bitrate))?;
         let _ = t.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32);
         let video = match sink.AddStream(&t) {
@@ -563,8 +563,7 @@ fn out(path: &Path, size: (u32, u32), fps: u32, sound: Option<Sound>, hardware: 
             }
         };
         let input = media_type(&MFVideoFormat_NV12, size, fps, None)?;
-        sink.SetInputMediaType(video, &input, encoder_settings().as_ref())
-            .map_err(|e| err("video input type", e))?;
+        set_picture_input(&sink, video, &input, 88).map_err(|e| err("video input type", e))?;
         let mut audio = Vec::new();
         let merge = match sound {
             Some(s) => {

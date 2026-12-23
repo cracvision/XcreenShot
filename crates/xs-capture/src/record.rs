@@ -2297,9 +2297,16 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/video/three-colors.mp4");
         let rdir = recovery_dir(&core);
         std::fs::create_dir_all(&rdir).unwrap();
+        // Left now: Recover work forgets what is older than 30 days, and a copy keeps
+        // the sample's date.
+        let copy = |to: PathBuf| {
+            std::fs::copy(&sample, &to).unwrap();
+            let file = std::fs::File::options().write(true).open(&to).unwrap();
+            file.set_modified(std::time::SystemTime::now()).unwrap();
+        };
         let leave = |rid: &str, target: &Path, open: bool| {
-            std::fs::copy(&sample, rdir.join(format!("{rid}.mp4"))).unwrap();
-            let meta = json!({"path": target, "open": open, "started": "2026-11-14T09:00:00+00:00"});
+            copy(rdir.join(format!("{rid}.mp4")));
+            let meta = json!({"path": target, "open": open, "started": chrono::Utc::now().to_rfc3339()});
             std::fs::write(rdir.join(format!("{rid}.json")), meta.to_string()).unwrap();
         };
         let target = lib.join("2026-11").join("Video 2026-11-14 09.00.00.mp4");
@@ -2313,7 +2320,7 @@ mod tests {
         std::fs::write(rdir.join("d.json"), "{}").unwrap();
         std::fs::write(rdir.join("d.mp4"), b"").unwrap();
         // A video without its notes is offered too, named by its time.
-        std::fs::copy(&sample, rdir.join("e.mp4")).unwrap();
+        copy(rdir.join("e.mp4"));
 
         let call = |id: &str, p: Value| core.call(Source::Ui, id, p, Some(Lang::Es));
         let list = call("editor.recovery_list", json!({})).unwrap();
